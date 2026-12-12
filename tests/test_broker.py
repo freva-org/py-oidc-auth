@@ -1174,7 +1174,7 @@ class TestOIDCAuthBrokerToken:
                 refresh_token="some-refresh",
             )
             mock_ref.assert_called_once_with(
-                freva_jwt="some-refresh", token_endpoint="/token"
+                freva_jwt="some-refresh", token_endpoint="/token", host=None
             )
 
     @pytest.mark.asyncio

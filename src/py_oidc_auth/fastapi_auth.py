@@ -94,6 +94,11 @@ class Prompt(str, Enum):
     select_account = "select_account"
 
 
+def _host(request: "Request") -> Optional[str]:
+    """Get the ``Host`` header of a request, which selects the OIDC client."""
+    return request.headers.get("host")
+
+
 class FastApiOIDCAuth(OIDCAuth):
     """Reusable OpenID Connect helper for FastAPI.
 
@@ -438,6 +443,7 @@ class FastApiOIDCAuth(OIDCAuth):
                         description="Client state, returned by the provider.",
                     ),
                 ] = None,
+                request: Request = Required,
             ) -> RedirectResponse:
                 """Initiate the authorization code flow and redirect to the provider."""
                 try:
@@ -449,6 +455,7 @@ class FastApiOIDCAuth(OIDCAuth):
                         code_challenge=code_challenge,
                         code_challenge_method=code_challenge_method,
                         state=state,
+                        host=_host(request),
                     )
                 except InvalidRequest as error:
                     logger.exception(error)
@@ -470,10 +477,13 @@ class FastApiOIDCAuth(OIDCAuth):
             async def _callback(
                 code: Annotated[Optional[str], Query()] = None,
                 state: Annotated[Optional[str], Query()] = None,
+                request: Request = Required,
             ) -> Dict[str, Union[str, int]]:
                 """Handle the callback from the provider."""
                 try:
-                    return await _callback_func(code=code, state=state)
+                    return await _callback_func(
+                        code=code, state=state, host=_host(request)
+                    )
                 except InvalidRequest as error:
                     error.log_traceback()
                     raise HTTPException(
@@ -497,12 +507,14 @@ class FastApiOIDCAuth(OIDCAuth):
                 code_challenge_method: Annotated[
                     Optional[str], Form(title="PKCE method", description="Only S256.")
                 ] = None,
+                request: Request = Required,
             ) -> DeviceStartResponse:
                 """Start the device authorization flow."""
                 try:
                     return await _deviceflow_func(
                         code_challenge=code_challenge,
                         code_challenge_method=code_challenge_method,
+                        host=_host(request),
                     )
                 except InvalidRequest as error:
                     error.log_traceback()
@@ -556,6 +568,7 @@ class FastApiOIDCAuth(OIDCAuth):
                 requested_token_type: Annotated[
                     Optional[str], Form()
                 ] = TOKEN_TYPE_ACCESS,
+                request: Request = Required,
             ) -> Token:
                 """Obtain or refresh a broker-scoped JWT.
 
@@ -580,6 +593,7 @@ class FastApiOIDCAuth(OIDCAuth):
                         code_verifier=code_verifier,
                         subject_token=subject_token,
                         grant_type=grant_type,
+                        host=_host(request),
                     )
                 except InvalidRequest as exc:
                     raise HTTPException(status_code=exc.status_code, detail=exc.detail)
@@ -665,11 +679,14 @@ class FastApiOIDCAuth(OIDCAuth):
                         ),
                     ),
                 ] = None,
+                request: Request = Required,
             ) -> RedirectResponse:
                 """Redirect to the provider end session endpoint when available."""
                 try:
                     target = await _logout_func(
-                        post_logout_redirect_uri, id_token_hint=id_token_hint
+                        post_logout_redirect_uri,
+                        id_token_hint=id_token_hint,
+                        host=_host(request),
                     )
                 except InvalidRequest as error:
                     raise HTTPException(

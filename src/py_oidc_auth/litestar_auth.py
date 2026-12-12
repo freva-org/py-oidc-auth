@@ -252,6 +252,7 @@ class LitestarOIDCAuth(OIDCAuth):
                             "code_challenge_method"
                         ),
                         state=request.query_params.get("state"),
+                        host=request.headers.get("host"),
                     )
                 except InvalidRequest as exc:
                     raise _map_exception(exc)
@@ -268,7 +269,9 @@ class LitestarOIDCAuth(OIDCAuth):
                 code = request.query_params.get("code")
                 state = request.query_params.get("state")
                 try:
-                    return await auth.callback(code=code, state=state)
+                    return await auth.callback(
+                        code=code, state=state, host=request.headers.get("host")
+                    )
                 except InvalidRequest as exc:
                     raise _map_exception(exc)
 
@@ -283,6 +286,7 @@ class LitestarOIDCAuth(OIDCAuth):
                     result = await auth.device_flow(
                         code_challenge=form.get("code_challenge"),
                         code_challenge_method=form.get("code_challenge_method"),
+                        host=request.headers.get("host"),
                     )
                     return result.model_dump()
                 except InvalidRequest as exc:
@@ -314,6 +318,7 @@ class LitestarOIDCAuth(OIDCAuth):
                             code_verifier=code_verifier,
                             grant_type=grant_type,
                             subject_token=subject_token,
+                            host=request.headers.get("host"),
                         )
                     else:
                         result = await auth.token(
@@ -349,6 +354,7 @@ class LitestarOIDCAuth(OIDCAuth):
                     target = await auth.logout(
                         post_logout_redirect_uri,
                         id_token_hint=request.query_params.get("id_token_hint"),
+                        host=request.headers.get("host"),
                     )
                 except InvalidRequest as exc:
                     raise _map_exception(exc)

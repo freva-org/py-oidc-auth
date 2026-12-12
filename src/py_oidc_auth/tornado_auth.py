@@ -305,6 +305,7 @@ class TornadoOIDCAuth(OIDCAuth):
                                 "code_challenge_method", None
                             ),
                             state=self.get_query_argument("state", None),
+                            host=self.request.host,
                         )
                     except InvalidRequest as exc:
                         exc.log_traceback()
@@ -321,7 +322,9 @@ class TornadoOIDCAuth(OIDCAuth):
                     code = self.get_query_argument("code", None)
                     state = self.get_query_argument("state", None)
                     try:
-                        result = await self.oidc_auth.callback(code=code, state=state)
+                        result = await self.oidc_auth.callback(
+                            code=code, state=state, host=self.request.host
+                        )
                     except InvalidRequest as exc:
                         exc.log_traceback()
                         _write_error(self, exc.status_code, exc.detail)
@@ -343,6 +346,7 @@ class TornadoOIDCAuth(OIDCAuth):
                             code_challenge_method=self.get_body_argument(
                                 "code_challenge_method", None
                             ),
+                            host=self.request.host,
                         )
                     except InvalidRequest as exc:
                         exc.log_traceback()
@@ -382,6 +386,7 @@ class TornadoOIDCAuth(OIDCAuth):
                                 code_verifier=code_verifier,
                                 grant_type=grant_type,
                                 subject_token=subject_token,
+                                host=self.request.host,
                             )
                         else:
                             result = await self.oidc_auth.token(
@@ -424,6 +429,7 @@ class TornadoOIDCAuth(OIDCAuth):
                             id_token_hint=self.get_query_argument(
                                 "id_token_hint", None
                             ),
+                            host=self.request.host,
                         )
                     except InvalidRequest as exc:
                         exc.log_traceback()

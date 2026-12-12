@@ -115,6 +115,10 @@ def _make_auth_kwargs(auth: OIDCAuth) -> Dict[str, Any]:
         scopes=" ".join(auth.config.scopes or []),
         proxy=auth.config.proxy,
         claims=auth.config.claims,
+        broker_mode=auth.broker_mode,
+        broker_store_url=auth._broker_store_url,
+        broker_audience=auth.broker_audience,
+        client_resolver=auth.client_resolver,
     )
 
 
@@ -892,6 +896,19 @@ def refresh_token(real_token_data: Dict[str, Any]) -> str:
 @pytest.fixture(scope="session")
 def auth_headers(access_token: str) -> Dict[str, str]:
     return {"Authorization": f"Bearer {access_token}"}
+
+
+def serve(backend: str, auth: OIDCAuth) -> str:
+    """Serve *auth* with the app of *backend* in a daemon thread."""
+    factory, launcher, health_path = _BACKENDS[backend]
+    port = _find_free_port()
+    host = "127.0.0.1"
+    app = factory(auth)
+    thread = threading.Thread(target=launcher, args=(app, host, port), daemon=True)
+    thread.start()
+    base_url = f"http://{host}:{port}"
+    _wait_for_server(base_url + health_path)
+    return base_url
 
 
 @pytest.fixture(scope="session", params=_available_backends())

@@ -91,6 +91,7 @@ from .broker.store import (
     SQLAlchemyBrokerStore,
     create_broker_store,
 )
+from .clients import ClientResolver, ClientSettings
 from .schema import IDToken, Token
 from .utils import string_to_dict
 
@@ -102,7 +103,7 @@ if TYPE_CHECKING:
     from .quart_auth import QuartOIDCAuth
     from .tornado_auth import TornadoOIDCAuth
 
-__version__ = "2612.0.0"
+__version__ = "2612.1.0"
 
 _LAZY_IMPORTS = {
     "FastApiOIDCAuth": ".fastapi_auth",
@@ -137,6 +138,8 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "BrokerStore",
+    "ClientResolver",
+    "ClientSettings",
     "DjangoOIDCAuth",
     "FastApiOIDCAuth",
     "FlaskOIDCAuth",
