@@ -7,6 +7,10 @@ The core is framework independent and can be used directly.
    :members:
    :member-order: bysource
 
+.. automodule:: py_oidc_auth.clients
+   :members:
+   :member-order: bysource
+
 .. automodule:: py_oidc_auth.schema
    :members:
    :member-order: bysource

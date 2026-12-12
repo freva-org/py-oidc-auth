@@ -3,6 +3,17 @@ What's new
 
 This document highlights major changes and additions across releases.
 
+v2612.1.0
+----------
+* One OIDC client per host: the new ``client_resolver`` argument returns a
+  :class:`~py_oidc_auth.ClientSettings` (client id, secret, scopes, public
+  URL) for the host of each login, token, device, callback and logout
+  request.  All clients share the token broker.  Needs ``broker_mode=True``.
+  Without a resolver nothing changes.
+* ``login``, ``callback``, ``device_flow``, ``token``, ``broker_token``,
+  ``broker_refresh`` and ``logout`` take an optional keyword ``host``; all
+  adapters pass the request's ``Host`` header.
+
 v2612.0.0
 ---------
 * ``/login?scope=...`` can only narrow the configured scopes: a requested

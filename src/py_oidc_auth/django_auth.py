@@ -259,6 +259,7 @@ class DjangoOIDCAuth(OIDCAuth):
                         code_challenge=request.GET.get("code_challenge"),
                         code_challenge_method=request.GET.get("code_challenge_method"),
                         state=request.GET.get("state"),
+                        host=request.META.get("HTTP_HOST"),
                     )
                 except InvalidRequest as exc:
                     exc.log_traceback()
@@ -273,7 +274,9 @@ class DjangoOIDCAuth(OIDCAuth):
                 code = request.GET.get("code")
                 state = request.GET.get("state")
                 try:
-                    result = await auth.callback(code=code, state=state)
+                    result = await auth.callback(
+                        code=code, state=state, host=request.META.get("HTTP_HOST")
+                    )
                 except InvalidRequest as exc:
                     exc.log_traceback()
                     return _error_response(exc.status_code, exc.detail)
@@ -290,6 +293,7 @@ class DjangoOIDCAuth(OIDCAuth):
                     result = await auth.device_flow(
                         code_challenge=request.POST.get("code_challenge"),
                         code_challenge_method=request.POST.get("code_challenge_method"),
+                        host=request.META.get("HTTP_HOST"),
                     )
                 except InvalidRequest as exc:
                     exc.log_traceback()
@@ -323,6 +327,7 @@ class DjangoOIDCAuth(OIDCAuth):
                             code_verifier=code_verifier,
                             grant_type=grant_type,
                             subject_token=subject_token,
+                            host=request.META.get("HTTP_HOST"),
                         )
                     else:
                         result = await auth.token(
@@ -355,6 +360,7 @@ class DjangoOIDCAuth(OIDCAuth):
                     target = await auth.logout(
                         post_logout_redirect_uri,
                         id_token_hint=request.GET.get("id_token_hint"),
+                        host=request.META.get("HTTP_HOST"),
                     )
                 except InvalidRequest as exc:
                     exc.log_traceback()

@@ -92,6 +92,7 @@ import jwt as pyjwt
 
 from .broker.issuer import TokenBroker
 from .broker.store import BrokerStore, create_broker_store
+from .clients import ClientResolver, ClientSettings, normalise_host
 from .exceptions import InvalidRequest
 from .schema import (
     DeviceStartResponse,
@@ -235,6 +236,12 @@ class OIDCAuth:
     :param allowed_scopes: Space separated scopes a client may ask for at
         login besides *scopes*, ``openid`` and ``offline_access``.  Clients
         can only narrow the configured scopes otherwise.
+    :param client_resolver: Choose the OIDC client by host name: called
+        with the host of each login, token, device and logout request, it
+        returns the :class:`~py_oidc_auth.clients.ClientSettings` of that
+        host or ``None`` for the default client (*client_id*,
+        *client_secret*). Needs ``broker_mode=True``. See
+        :mod:`py_oidc_auth.clients`.
 
     Example
     -------
@@ -303,7 +310,14 @@ class OIDCAuth:
         broker_jwks_path: str = "/auth/v2/.well-known/jwks.json",
         require_client_pkce: bool = False,
         allowed_scopes: str = "",
+        client_resolver: Optional[ClientResolver] = None,
     ) -> None:
+        if client_resolver is not None and not broker_mode:
+            raise ValueError(
+                "client_resolver needs broker_mode=True: in passthrough mode "
+                "the application would have to accept the identity "
+                "provider's tokens of every client."
+            )
         self._lock = asyncio.Lock()
         self.config = OIDCConfig(
             client_id,
@@ -338,6 +352,29 @@ class OIDCAuth:
             s for s in allowed_scopes.split() if s.strip()
         ]
         self._warned_legacy_pkce = False
+        self.client_resolver = client_resolver
+
+    def client_for(self, host: Optional[str] = None) -> ClientSettings:
+        """Define the OIDC client of a request's host.
+
+        :param host: The request's ``Host`` header (port and case don't
+            matter), or ``None``.
+        :returns: The resolver's client for *host*, else the default one.
+        """
+        if self.client_resolver is not None and host:
+            client = self.client_resolver(normalise_host(host))
+            if client is not None:
+                return client
+        return ClientSettings(
+            client_id=self.config.client_id,
+            client_secret=self.config.client_secret,
+        )
+
+    def _scopes(self, client: ClientSettings) -> List[str]:
+        """Define the default scopes of *client*."""
+        if client.scopes is not None:
+            return list(client.scopes)
+        return list(self.config.scopes or [])
 
     async def _ensure_auth_initialized(self) -> None:
         """Load the discovery document and prepare token validation.
@@ -559,7 +596,9 @@ class OIDCAuth:
         except (pyjwt.InvalidTokenError, pyjwt.ExpiredSignatureError):
             raise InvalidRequest(401, detail="Invalid token")
 
-    def requested_scopes(self, scope: Optional[str]) -> List[str]:
+    def requested_scopes(
+        self, scope: Optional[str], client: Optional[ClientSettings] = None
+    ) -> List[str]:
         """Check the scopes a client asks for at login.
 
         A client may only narrow the configured scopes: everything it asks
@@ -572,13 +611,16 @@ class OIDCAuth:
         request can only leave out *optional* ones.
 
         :param scope: Space separated scopes from the client, or ``None``.
+        :param client: The OIDC client the login is for; ``None``: the
+            default client.
         :returns: The scopes to ask the identity provider for.
         :raises InvalidRequest: 400 (``invalid_scope``) for any other scope.
         """
+        configured = self._scopes(client or self.client_for())
         requested = [s for s in (scope or "").split() if s.strip()]
         if not requested:
-            return list(self.config.scopes or [])
-        permitted = set(self.config.scopes or [])
+            return configured
+        permitted = set(configured)
         permitted |= {"openid", "offline_access"} | set(self.allowed_scopes)
         refused = sorted(set(requested) - permitted)
         if refused:
@@ -611,6 +653,8 @@ class OIDCAuth:
         code_challenge: Optional[str] = None,
         code_challenge_method: Optional[str] = None,
         state: Optional[str] = None,
+        *,
+        host: Optional[str] = None,
     ) -> str:
         """Create the authorization URL for the authorization code flow.
 
@@ -635,6 +679,8 @@ class OIDCAuth:
         :param code_challenge_method: Must be ``S256`` if given.
         :param state: The client's own state, returned by the provider as is
             (in legacy mode as the first part of ``state``).
+        :param host: The request's host, selects the OIDC client (see
+            ``client_resolver``).
         :returns: URL to redirect the browser to.
         :raises InvalidRequest: 400 for missing or invalid parameters, 503 if
             the provider is unavailable, 502 if discovery fails otherwise.
@@ -681,14 +727,15 @@ class OIDCAuth:
             state = (
                 f"{state or secrets.token_urlsafe(16)}|{redirect_uri}|{code_verifier}"
             )
-        scopes_list = self.requested_scopes(scope)
+        client = self.client_for(host)
+        scopes_list = self.requested_scopes(scope, client)
         await self._ensure_auth_initialized()
         authorization_endpoint = self._endpoint("authorization_endpoint")
         nonce = secrets.token_urlsafe(16)
         scopes_list += ["offline_access"] if offline_access else []
         query = {
             "response_type": "code",
-            "client_id": self.config.client_id,
+            "client_id": client.client_id,
             "redirect_uri": redirect_uri,
             "scope": " ".join(sorted(set(scopes_list + ["openid"]))),
             "state": state,
@@ -704,6 +751,8 @@ class OIDCAuth:
         self,
         code: Optional[str] = None,
         state: Optional[str] = None,
+        *,
+        host: Optional[str] = None,
     ) -> Dict[str, Union[str, int]]:
         """Handle the callback from the authorization code flow.
 
@@ -718,6 +767,7 @@ class OIDCAuth:
 
         :param code: Authorization code from the provider.
         :param state: Opaque state created by :meth:`login`.
+        :param host: The request's host, selects the OIDC client.
         :returns: Raw JSON response from the token endpoint.
         :raises InvalidRequest: If inputs are missing or the exchange fails.
 
@@ -745,6 +795,7 @@ class OIDCAuth:
             code=code,
             redirect_uri=redirect_uri,
             code_verifier=code_verifier,
+            host=host,
         )
         # Leave out what the provider did not send (id_token, refresh_token)
         # rather than returning nulls the route's return type does not allow.
@@ -754,6 +805,8 @@ class OIDCAuth:
         self,
         code_challenge: Optional[str] = None,
         code_challenge_method: Optional[str] = None,
+        *,
+        host: Optional[str] = None,
     ) -> DeviceStartResponse:
         """Start the OAuth 2 device authorization flow.
 
@@ -768,6 +821,7 @@ class OIDCAuth:
 
         :param code_challenge: The client's S256 PKCE challenge.
         :param code_challenge_method: Must be ``S256`` if given.
+        :param host: The request's host, selects the OIDC client.
         :returns: Device authorization information.
         :raises InvalidRequest: 400 for an invalid or, with
             ``require_client_pkce``, missing challenge; 502 if the provider
@@ -784,7 +838,8 @@ class OIDCAuth:
             code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256
 
         """
-        scopes = (self.config.scopes or []) + ["openid"]
+        client = self.client_for(host)
+        scopes = self._scopes(client) + ["openid"]
         scopes += ["offline_access"] if self.config.offline_access else []
         data: Dict[str, str] = {"scope": " ".join(set(scopes))}
         if code_challenge:
@@ -794,9 +849,7 @@ class OIDCAuth:
         elif self.require_client_pkce:
             raise InvalidRequest(400, detail="code_challenge is required (S256 PKCE).")
         headers: Dict[str, str] = {}
-        _set_request_header(
-            self.config.client_id, self.config.client_secret, data, headers
-        )
+        _set_request_header(client.client_id, client.client_secret, data, headers)
         js = await self.make_oidc_request(
             "POST",
             "device_authorization_endpoint",
@@ -826,6 +879,8 @@ class OIDCAuth:
         refresh_token: Optional[str] = None,
         device_code: Optional[str] = None,
         code_verifier: Optional[str] = None,
+        *,
+        host: Optional[str] = None,
     ) -> Token:
         """Exchange, refresh, or poll for an access token.
 
@@ -840,6 +895,7 @@ class OIDCAuth:
         :param device_code: Device code for polling in the device flow.
         :param code_verifier: PKCE verifier whose challenge was sent at login
             or at the start of the device flow.
+        :param host: The request's host, selects the OIDC client.
         :returns: Parsed :class:`~py_oidc_auth.schema.Token`.
         :raises InvalidRequest: If inputs are missing (with
             ``require_client_pkce`` also ``code_verifier`` for a code or
@@ -881,6 +937,7 @@ class OIDCAuth:
         ``device-code``.
 
         """
+        client = self.client_for(host)
         data: Dict[str, str] = {}
         headers: Dict[str, str] = {}
         # Same order as the branches below: a code wins over a refresh token,
@@ -889,7 +946,8 @@ class OIDCAuth:
         if self.require_client_pkce and redeems_code and not code_verifier:
             raise InvalidRequest(400, detail="code_verifier is required (S256 PKCE).")
         if code:
-            data["redirect_uri"] = redirect_uri or urljoin(self.config.proxy, endpoint)
+            proxy = client.proxy or self.config.proxy
+            data["redirect_uri"] = redirect_uri or urljoin(proxy, endpoint)
             data["grant_type"] = "authorization_code"
             data["code"] = code
             if code_verifier:
@@ -905,9 +963,7 @@ class OIDCAuth:
         else:
             raise InvalidRequest(400, detail="Missing (device) code or refresh_token")
 
-        _set_request_header(
-            self.config.client_id, self.config.client_secret, data, headers
-        )
+        _set_request_header(client.client_id, client.client_secret, data, headers)
         token_data = await self.make_oidc_request(
             "POST",
             "token_endpoint",
@@ -945,6 +1001,8 @@ class OIDCAuth:
         self,
         post_logout_redirect_uri: Optional[str],
         id_token_hint: Optional[str] = None,
+        *,
+        host: Optional[str] = None,
     ) -> str:
         """Create a provider logout redirect target.
 
@@ -960,6 +1018,7 @@ class OIDCAuth:
         :param post_logout_redirect_uri: Local URI to redirect to after logout.
         :param id_token_hint: The ID token from the login
             (:attr:`~py_oidc_auth.schema.Token.id_token`).
+        :param host: The request's host, selects the OIDC client.
         :returns: Redirect target URL.
         :raises InvalidRequest: 503 if the provider is unavailable, 502 if
             discovery fails otherwise.
@@ -978,7 +1037,7 @@ class OIDCAuth:
         end_session = self._discovery().get("end_session_endpoint")
 
         if end_session:
-            params: Dict[str, str] = {"client_id": self.config.client_id}
+            params: Dict[str, str] = {"client_id": self.client_for(host).client_id}
             if post_logout_redirect_uri:
                 params["post_logout_redirect_uri"] = post_logout_redirect_uri
             if id_token_hint:
@@ -1054,6 +1113,8 @@ class OIDCAuth:
         code_verifier: Optional[str] = None,
         subject_token: Optional[str] = None,
         grant_type: Optional[str] = None,
+        *,
+        host: Optional[str] = None,
     ) -> "Token":
         """Unified broker token endpoint — framework-agnostic entry point.
 
@@ -1081,6 +1142,7 @@ class OIDCAuth:
         :param code_verifier: PKCE verifier.
         :param subject_token: IDP access token for RFC 8693 exchange.
         :param grant_type: Grant type; pass the RFC 8693 URN for token exchange.
+        :param host: The request's host, selects the OIDC client.
         :returns: :class:`~py_oidc_auth.schema.Token` with broker JWT.
         :raises InvalidRequest: On IDP errors, invalid tokens or missing args.
 
@@ -1105,6 +1167,7 @@ class OIDCAuth:
             return await self.broker_refresh(
                 freva_jwt=refresh_token,
                 token_endpoint=token_endpoint,
+                host=host,
             )
 
         is_device = bool(device_code)
@@ -1116,6 +1179,7 @@ class OIDCAuth:
             redirect_uri=redirect_uri,
             device_code=device_code,
             code_verifier=code_verifier,
+            host=host,
         )
         return await self.mint_and_store(idp_token, expiry_seconds=expiry)
 
@@ -1194,6 +1258,8 @@ class OIDCAuth:
         self,
         freva_jwt: str,
         token_endpoint: str,
+        *,
+        host: Optional[str] = None,
     ) -> "Token":
         """Refresh a broker session using the stored IDP refresh token.
 
@@ -1203,6 +1269,8 @@ class OIDCAuth:
 
         :param freva_jwt: Current broker JWT (may be expired).
         :param token_endpoint: Token endpoint path for the IDP refresh call.
+        :param host: The request's host, selects the OIDC client; it must be
+            the client that issued the session's refresh token.
         :returns: Fresh :class:`~py_oidc_auth.schema.Token` with new broker JWT.
         :raises InvalidRequest: If the JWT is unparsable or the session is gone.
         """
@@ -1245,7 +1313,9 @@ class OIDCAuth:
         # Rotate: remove old session before issuing a new one
         await broker.delete_session(jti)
 
-        idp_token = await self.token(token_endpoint, refresh_token=idp_refresh_token)
+        idp_token = await self.token(
+            token_endpoint, refresh_token=idp_refresh_token, host=host
+        )
         return await self.mint_and_store(idp_token)
 
     async def broker_exchange(self, subject_token: str) -> "Token":

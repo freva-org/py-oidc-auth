@@ -258,6 +258,7 @@ class QuartOIDCAuth(OIDCAuth):
                         code_challenge=request.args.get("code_challenge"),
                         code_challenge_method=request.args.get("code_challenge_method"),
                         state=request.args.get("state"),
+                        host=request.host,
                     )
                 except InvalidRequest as exc:
                     exc.log_traceback()
@@ -271,7 +272,9 @@ class QuartOIDCAuth(OIDCAuth):
                 code = request.args.get("code")
                 state = request.args.get("state")
                 try:
-                    result = await self.callback(code=code, state=state)
+                    result = await self.callback(
+                        code=code, state=state, host=request.host
+                    )
                 except InvalidRequest as exc:
                     exc.log_traceback()
                     return _error_response(exc.status_code, exc.detail)
@@ -286,6 +289,7 @@ class QuartOIDCAuth(OIDCAuth):
                     result = await self.device_flow(
                         code_challenge=form.get("code_challenge"),
                         code_challenge_method=form.get("code_challenge_method"),
+                        host=request.host,
                     )
                 except InvalidRequest as exc:
                     exc.log_traceback()
@@ -316,6 +320,7 @@ class QuartOIDCAuth(OIDCAuth):
                             code_verifier=code_verifier,
                             grant_type=grant_type,
                             subject_token=subject_token,
+                            host=request.host,
                         )
                     else:
                         result = await self.token(
@@ -346,6 +351,7 @@ class QuartOIDCAuth(OIDCAuth):
                     target = await self.logout(
                         post_logout_redirect_uri,
                         id_token_hint=request.args.get("id_token_hint"),
+                        host=request.host,
                     )
                 except InvalidRequest as exc:
                     exc.log_traceback()

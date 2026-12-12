@@ -521,6 +521,38 @@ object (flask  example):
            )
 
 
+One client per host
+"""""""""""""""""""
+
+An application that serves several sites (one per project, say) can use a
+separate OIDC client for each: the Identity Provider checks redirect URIs per
+client, and its admins may want one client per site.  Pass a
+``client_resolver``; it is called with the host name of each login, token,
+device, callback and logout request and returns that host's
+:class:`py_oidc_auth.ClientSettings`, or ``None`` for the default client:
+
+.. code-block:: python
+
+    from py_oidc_auth import ClientSettings, FastApiOIDCAuth
+
+    clients = {
+        "xces.example.org": ClientSettings("xces", client_secret="..."),
+        "nukleus.example.org": ClientSettings("nukleus", client_secret="..."),
+    }
+    auth = FastApiOIDCAuth(
+        client_id="default",
+        discovery_url="https://kc.example.org/realms/demo/.well-known/openid-configuration",
+        broker_mode=True,
+        broker_audience="myapp-api",
+        client_resolver=clients.get,
+    )
+
+All clients share the Identity Provider and the token broker, so every broker
+token verifies on every host.  A resolver needs ``broker_mode=True``.  A
+session is refreshed through the client that created it, so refresh it on the
+host it was created on.  The reverse proxy in front of the application must
+pass the original ``Host`` header on.
+
 
 Documentation
 ~~~~~~~~~~~~~
