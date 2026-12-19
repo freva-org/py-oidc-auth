@@ -460,6 +460,21 @@ class TestClaimPaths:
     def test_missing_path_is_refused(self) -> None:
         assert not token_field_matches(self.token(), claims=self.REQUIRE)
 
+    @pytest.mark.parametrize(
+        "path, wanted",
+        [
+            ("resource_access.waterpark", "{'roles': ['recall']}"),
+            ("resource_access", "waterpark"),
+            ("acr", "None"),
+        ],
+        ids=["ends-at-object", "ends-at-top-level-object", "ends-at-null"],
+    )
+    def test_path_must_end_at_a_value(self, path: str, wanted: str) -> None:
+        """An object or a null is not a value: never match its text form."""
+        tok = self.token(resource_access={"waterpark": {"roles": ["recall"]}}, acr=None)
+        for match in ("all", "any"):
+            assert not token_field_matches(tok, claims={path: [wanted]}, match=match)
+
     def test_scalar_claim(self) -> None:
         tok = self.token(azp="waterpark", email_verified=True)
         assert token_field_matches(tok, claims={"azp": "waterpark"})
