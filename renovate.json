@@ -3,11 +3,30 @@
   "extends": ["config:recommended", "schedule:weekly"],
   "timezone": "Europe/Berlin",
   "labels": ["dependencies"],
-  "enabledManagers": ["github-actions", "pip_requirements"],
+  "enabledManagers": ["github-actions", "pip_requirements", "custom.regex"],
   "pip_requirements": {
     "managerFilePatterns": ["/^\\.github/constraints\\.txt$/"]
   },
+  "customManagers": [
+    {
+      "description": "Keycloak of the dev-env, which CI also tests against. Renovate's compose support skips images with a variable in them, so read the default of ${KEYCLOAK_VERSION:-...} here.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^dev-env/docker-compose\\.ya?ml$/"],
+      "matchStrings": [
+        "image:\\s*(?<depName>quay\\.io/keycloak/keycloak):\\$\\{KEYCLOAK_VERSION:-(?<currentValue>[^}]+)\\}"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "automerge": true,
   "automergeType": "pr",
-  "platformAutomerge": true
+  "platformAutomerge": true,
+  "packageRules": [
+    {
+      "description": "A new Keycloak major changes behaviour for users too: review it.",
+      "matchDepNames": ["quay.io/keycloak/keycloak"],
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    }
+  ]
 }
