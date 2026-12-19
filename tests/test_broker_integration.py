@@ -48,7 +48,9 @@ except ImportError:  # pragma: no cover
 # ---------------------------------------------------------------------------
 
 
-def _make_broker_auth(framework_cls: type, audience: str = "test-api") -> Any:
+def _make_broker_auth(
+    framework_cls: type, audience: str = "test-api", **settings: Any
+) -> Any:
     store = InMemoryBrokerStore()
     return framework_cls(
         client_id="test",
@@ -56,6 +58,7 @@ def _make_broker_auth(framework_cls: type, audience: str = "test-api") -> Any:
         broker_mode=True,
         broker_store_obj=store,
         broker_audience=audience,
+        **settings,
     )
 
 
@@ -624,14 +627,42 @@ class TestQuartBrokerIntegration:
 
 
 class TestLitestarBrokerIntegration:
-    @pytest.fixture
-    def broker_litestar_client(self):
+    # one of the two roles each route lists; see test_claims_match_*
+    EITHER_ROLE = {"roles": ["hpcuser", "admin"]}
+
+    @pytest.fixture(params=["all"])
+    def broker_litestar_client(self, request):
         from litestar import Litestar, get
         from litestar.testing import TestClient as LitestarTestClient
 
         from py_oidc_auth import LitestarOIDCAuth
 
-        auth = _make_broker_auth(LitestarOIDCAuth)
+        auth = _make_broker_auth(LitestarOIDCAuth, claims_match=request.param)
+
+        @get(
+            "/claims-default",
+            dependencies={"token": auth.required(claims=self.EITHER_ROLE)},
+        )
+        async def claims_default(token: NamedDependency[IDToken]) -> dict:
+            return {"sub": token.sub}
+
+        @get(
+            "/claims-any",
+            dependencies={
+                "token": auth.required(claims=self.EITHER_ROLE, claims_match="any")
+            },
+        )
+        async def claims_any(token: NamedDependency[IDToken]) -> dict:
+            return {"sub": token.sub}
+
+        @get(
+            "/claims-all",
+            dependencies={
+                "token": auth.required(claims=self.EITHER_ROLE, claims_match="all")
+            },
+        )
+        async def claims_all(token: NamedDependency[IDToken]) -> dict:
+            return {"sub": token.sub}
 
         @get("/protected", dependencies={"token": auth.required()})
         async def protected(token: NamedDependency[IDToken]) -> dict:
@@ -666,6 +697,9 @@ class TestLitestarBrokerIntegration:
                 protected_bad_claims,
                 optional_route,
                 optional_claims,
+                claims_default,
+                claims_any,
+                claims_all,
             ]
         )
         return LitestarTestClient(app=app, raise_server_exceptions=False), auth
@@ -710,6 +744,28 @@ class TestLitestarBrokerIntegration:
         assert client.get(
             "/protected-bad-claims", headers={"Authorization": f"Bearer {jwt}"}
         ).status_code in (401, 403)
+
+    def test_claims_match_per_route(self, broker_litestar_client):
+        """The token has hpcuser but not admin; the route decides."""
+        client, auth = broker_litestar_client
+        headers = {"Authorization": f"Bearer {_get_broker_jwt(auth)}"}
+        assert client.get("/claims-default", headers=headers).status_code == 403
+        assert client.get("/claims-any", headers=headers).status_code == 200
+        assert client.get("/claims-all", headers=headers).status_code == 403
+
+    @pytest.mark.parametrize("broker_litestar_client", ["any"], indirect=True)
+    def test_claims_match_application_setting(self, broker_litestar_client):
+        """claims_match="any" on the auth object; a route can still ask all."""
+        client, auth = broker_litestar_client
+        headers = {"Authorization": f"Bearer {_get_broker_jwt(auth)}"}
+        assert client.get("/claims-default", headers=headers).status_code == 200
+        assert client.get("/claims-all", headers=headers).status_code == 403
+
+    def test_claims_match_bad_route_setting(self, broker_litestar_client):
+        """A typo fails when the route is defined, not on a request."""
+        _, auth = broker_litestar_client
+        with pytest.raises(ValueError, match="claims_match"):
+            auth.required(claims=self.EITHER_ROLE, claims_match="most")
 
     def test_optional_valid_jwt(self, broker_litestar_client):
         client, auth = broker_litestar_client

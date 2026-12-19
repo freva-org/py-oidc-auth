@@ -103,6 +103,15 @@ class TestSettings:
         auth = OIDCAuth(providers=[A.provider(), A.provider(audience="other")])
         assert list(auth._providers) == [A.url]
 
+    def test_claims_match(self) -> None:
+        """A provider's setting wins; without one it inherits the app's."""
+        inherit, own = A.provider(), B.provider(claims_match="all")
+        auth = OIDCAuth(claims_match="any", providers=[inherit, own])
+        assert auth._state(inherit).config.claims_match == "any"
+        assert auth._state(own).config.claims_match == "all"
+        with pytest.raises(ValueError, match="claims_match"):
+            OIDCAuth(providers=[A.provider(claims_match="most")])
+
 
 class TestValidation:
     async def test_tokens_of_each_provider(self, gateway: OIDCAuth) -> None:

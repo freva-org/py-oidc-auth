@@ -100,6 +100,9 @@ class IdentityProvider:
         application exchanges no tokens of this provider.
     :param client_secret: Secret of that client. Keycloak only lets
         confidential clients exchange tokens.
+    :param claims_match: How the values listed for one of its ``claims``
+        combine, ``"all"`` or ``"any"``; ``None``: the application's
+        ``claims_match``.
 
     Providers are told apart by their discovery URL (or, without one, by
     their issuer).
@@ -113,6 +116,7 @@ class IdentityProvider:
     jwks_uri: Optional[str] = None
     client_id: Optional[str] = None
     client_secret: Optional[str] = field(default=None, repr=False)
+    claims_match: Optional[str] = None
 
     @property
     def key(self) -> str:

@@ -59,6 +59,8 @@ class OIDCConfig:
     :param scopes: Default scopes.
     :param proxy: Public base URL of your application.
     :param claims: Optional claim constraints.
+    :param claims_match: How the values listed for one claim combine:
+        ``"all"`` or ``"any"``. See :func:`token_field_matches`.
     :param offline_access: If true, include ``offline_access`` in scope.
     :param timeout: HTTP timeout for outbound requests.
 
@@ -87,6 +89,7 @@ class OIDCConfig:
     claims: Optional[Dict[str, Any]] = None
     offline_access: bool = True
     timeout: Optional[httpx.Timeout] = None
+    claims_match: str = "all"
 
     def __post_init__(self) -> None:
         """Post init."""
@@ -228,38 +231,130 @@ def extract_claims(
     return result
 
 
+#: How the values listed for one claim are combined: ``"all"`` of them must
+#: be present, or ``"any"`` one of them. Keys are always combined with "all".
+CLAIMS_MATCH = ("all", "any")
+
+
+def check_claims_match(match: str) -> str:
+    """Validate a ``claims_match`` setting.
+
+    :param match: ``"all"`` or ``"any"``.
+    :returns: *match*, unchanged.
+    :raises ValueError: For any other value.
+    """
+    if match not in CLAIMS_MATCH:
+        raise ValueError(
+            f"claims_match must be one of {', '.join(CLAIMS_MATCH)}, " f"not {match!r}"
+        )
+    return match
+
+
+#: Claim key that means "this role, from any standard place in the token":
+#: realm roles, every client's roles, ``groups`` and a top-level ``roles``.
+#: Kept as a deliberate shortcut, because callers such as freva-rest build
+#: ``{"roles": [...]}`` and rely on it. Every other key is a claim path.
+ANY_ROLE = "roles"
+
+
+def _claim_values(payload: Mapping[str, Any], path: str) -> Optional[List[str]]:
+    """Follow a dot-separated claim path and return its values as strings.
+
+    Claim names may themselves contain dots (Keycloak client ids often do,
+    e.g. ``resource_access.my.app.roles``), so at each level the longest
+    matching key wins.
+
+    :param payload: Decoded token claims.
+    :param path: Dot-separated path, e.g. ``resource_access.waterpark.roles``.
+    :returns: The values found at the path, or ``None`` if it does not exist.
+    """
+    parts = path.split(".")
+    node: Any = payload
+    i = 0
+    while i < len(parts):
+        if not isinstance(node, Mapping):
+            return None
+        for j in range(len(parts), i, -1):
+            key = ".".join(parts[i:j])
+            if key in node:
+                node, i = node[key], j
+                break
+        else:
+            return None
+    if isinstance(node, (list, tuple, set)):
+        return [str(v) for v in node]
+    if node is None or isinstance(node, Mapping):
+        return None
+    return [str(node)]
+
+
 def token_field_matches(
     token: str,
     claims: Optional[Union[str, Iterable[str], Dict[str, Iterable[str]]]] = None,
+    match: str = "all",
 ) -> bool:
     """Check claim constraints against an encoded JWT.
 
     The function decodes the JWT without verifying the signature and checks
-    that a set of claim constraints matches.
+    that a set of claim constraints matches. Call it only on a token whose
+    signature has already been verified.
 
-    The *claims* argument maps a claim path to a list of acceptable values.
-    Nested claims can be expressed using dot notation.
+    *claims* can take two forms:
+
+    * A mapping from a claim path to the values required there. Nested
+      claims use dot notation, e.g. ``resource_access.my-app.roles``, and
+      the value must be found at exactly that path. Every key must match.
+      The key ``roles`` is a shortcut: it matches roles from any standard
+      location (realm roles, all clients' roles, ``groups`` and ``roles``).
+    * A string or a list of strings: roles from any standard location, as
+      with ``roles`` above.
+
+    *match* decides how the values listed for one key (or in the list form)
+    combine: ``"all"`` requires every one of them, ``"any"`` at least one.
 
     :param token: Encoded JWT.
-    :param claims: Mapping from claim path to acceptable values.
+    :param claims: Claim constraints, as described above.
+    :param match: ``"all"`` (default) or ``"any"``.
     :returns: True if all constraints match.
+    :raises ValueError: If *match* is neither ``"all"`` nor ``"any"``.
 
     Example
     -------
     .. code-block:: python
 
+        # the role "recall" on the client "waterpark", and nowhere else
         ok = token_field_matches(
-            token,
-            claims=["admins", "offline_access"]
+            token, claims={"resource_access.waterpark.roles": ["recall"]}
+        )
+
+        # the role "admins" from anywhere, and "offline_access" too
+        ok = token_field_matches(token, claims=["admins", "offline_access"])
+
+        # in the group "admins" or the group "operators"
+        ok = token_field_matches(
+            token, claims={"groups": ["admins", "operators"]}, match="any"
         )
 
     """
-    claims = [claims] if (isinstance(claims, str) and claims) else claims or []
-    claims_list: List[str] = []
-    for c in claims.values() if isinstance(claims, dict) else map(str, claims):
-        claims_list += [c] if isinstance(c, str) else list(map(str, c))
-    roles = IDToken.from_token(token).flattened_roles
-    return all(c in roles for c in claims_list)
+    combine = all if check_claims_match(match) == "all" else any
+    if not claims:
+        return True
+    id_token = IDToken.from_token(token)
+    if not isinstance(claims, dict):
+        wanted = [claims] if isinstance(claims, str) else [str(c) for c in claims]
+        roles = id_token.flattened_roles
+        return combine(c in roles for c in wanted)
+
+    payload = id_token.model_dump()
+    for path, accepted in claims.items():
+        wanted = [accepted] if isinstance(accepted, str) else [str(a) for a in accepted]
+        if path == ANY_ROLE:
+            found: Optional[List[str]] = id_token.flattened_roles
+        else:
+            found = _claim_values(payload, path)
+        if found is None or not combine(w in found for w in wanted):
+            return False
+    return True
 
 
 def get_userinfo(user_info: Dict[str, Payload]) -> SystemUserInfo:

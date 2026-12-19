@@ -78,7 +78,7 @@ from .auth_base import OIDCAuth
 from .broker.issuer import TOKEN_TYPE_ACCESS
 from .exceptions import InvalidRequest
 from .schema import DeviceStartResponse, IDToken, Token, UserInfo
-from .utils import token_field_matches
+from .utils import check_claims_match, token_field_matches
 
 Required: Any = Ellipsis
 
@@ -125,6 +125,7 @@ class FastApiOIDCAuth(OIDCAuth):
         self,
         claims: Optional[Dict[str, Any]] = None,
         scopes: str = "",
+        claims_match: Optional[str] = None,
     ) -> Any:
         """Return a dependency that enforces authentication.
 
@@ -135,6 +136,9 @@ class FastApiOIDCAuth(OIDCAuth):
 
         :param claims: Optional claim constraints.
         :param scopes: Space separated scope names that the token must contain.
+        :param claims_match: How the values listed for one claim
+            combine, ``"all"`` or ``"any"``; ``None``: the configured
+            ``claims_match``.
         :returns: A ready to use :func:`fastapi.Security` dependency.
 
         Example
@@ -150,13 +154,19 @@ class FastApiOIDCAuth(OIDCAuth):
         if self.broker_mode:
             return Security(
                 self._create_broker_dependency(
-                    required=True, claims=claims, scopes=scope_list
+                    required=True,
+                    claims=claims,
+                    scopes=scope_list,
+                    claims_match=claims_match,
                 ),
                 scopes=scope_list,
             )
         return Security(
             self._create_idp_dependency(
-                required=True, claims=claims, scopes=scope_list
+                required=True,
+                claims=claims,
+                scopes=scope_list,
+                claims_match=claims_match,
             ),
             scopes=scope_list,
         )
@@ -165,6 +175,7 @@ class FastApiOIDCAuth(OIDCAuth):
         self,
         claims: Optional[Dict[str, Any]] = None,
         scopes: str = "",
+        claims_match: Optional[str] = None,
     ) -> Any:
         """Return a dependency that accepts anonymous requests.
 
@@ -173,6 +184,9 @@ class FastApiOIDCAuth(OIDCAuth):
 
         :param claims: Optional claim constraints.
         :param scopes: Space separated scope names.
+        :param claims_match: How the values listed for one claim
+            combine, ``"all"`` or ``"any"``; ``None``: the configured
+            ``claims_match``.
         :returns: A ready to use :func:`fastapi.Security` dependency.
 
         Example
@@ -190,13 +204,19 @@ class FastApiOIDCAuth(OIDCAuth):
         if self.broker_mode:
             return Security(
                 self._create_broker_dependency(
-                    required=False, claims=claims, scopes=scope_list
+                    required=False,
+                    claims=claims,
+                    scopes=scope_list,
+                    claims_match=claims_match,
                 ),
                 scopes=scope_list,
             )
         return Security(
             self._create_idp_dependency(
-                required=False, claims=claims, scopes=scope_list
+                required=False,
+                claims=claims,
+                scopes=scope_list,
+                claims_match=claims_match,
             ),
             scopes=scope_list,
         )
@@ -206,12 +226,14 @@ class FastApiOIDCAuth(OIDCAuth):
         required: bool = True,
         claims: Optional[Dict[str, Any]] = None,
         scopes: Optional[Sequence[str]] = None,
+        claims_match: Optional[str] = None,
     ) -> Callable[
         [Optional[HTTPAuthorizationCredentials]],
         Awaitable[Optional[IDToken]],
     ]:
         """Create a FastAPI dependency that verifies broker JWTs."""
         effective_claims = claims if claims is not None else self.config.claims
+        effective_match = check_claims_match(claims_match or self.config.claims_match)
 
         async def dependency(
             credentials: Optional[HTTPAuthorizationCredentials] = Depends(
@@ -234,7 +256,7 @@ class FastApiOIDCAuth(OIDCAuth):
                 return None
 
             if effective_claims and not token_field_matches(
-                bearer, claims=effective_claims
+                bearer, claims=effective_claims, match=effective_match
             ):
                 if required:
                     raise HTTPException(status_code=403, detail="Insufficient claims.")
@@ -256,12 +278,14 @@ class FastApiOIDCAuth(OIDCAuth):
         required: bool = True,
         claims: Optional[Dict[str, Any]] = None,
         scopes: Optional[Sequence[str]] = None,
+        claims_match: Optional[str] = None,
     ) -> Callable[
         [SecurityScopes, Optional[HTTPAuthorizationCredentials]],
         Awaitable[Optional[IDToken]],
     ]:
         """Create as FastAPI dependency that verifies IDP tokens."""
         effective_claims = claims if claims is not None else self.config.claims
+        effective_match = check_claims_match(claims_match or self.config.claims_match)
         required_scopes = set(
             scopes if scopes is not None else self.config.scopes or []
         )
@@ -283,6 +307,7 @@ class FastApiOIDCAuth(OIDCAuth):
                     token,
                     required_scopes=required_scopes,
                     effective_claims=effective_claims,
+                    claims_match=effective_match,
                 )
             except InvalidRequest as error:
                 if required:

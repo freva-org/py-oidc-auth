@@ -122,6 +122,7 @@ from .schema import (
 from .token_validation import TokenVerifier
 from .utils import (
     OIDCConfig,
+    check_claims_match,
     get_username,
     oidc_request,
     process_payload,
@@ -262,6 +263,22 @@ def _set_request_header(
         data["client_id"] = client_id
 
 
+def _role_claims(claims: IDToken) -> Dict[str, Any]:
+    """Get the IDP's role-bearing claims, to carry into a broker token.
+
+    Without them a broker token holds only the flat ``roles`` list, and a
+    claim path such as ``resource_access.my-app.roles`` could not be checked
+    against it.
+    """
+    from .broker.issuer import ROLE_CLAIMS
+
+    return {
+        name: getattr(claims, name)
+        for name in ROLE_CLAIMS
+        if getattr(claims, name, None)
+    }
+
+
 class OIDCAuth:
     """Async OIDC client with a minimal, stable API.
 
@@ -274,6 +291,10 @@ class OIDCAuth:
     :param scopes: Default scopes as a space separated string.
     :param proxy: Public base URL of your application.
     :param claims: Optional claim constraints for token validation.
+    :param claims_match: How the values listed for one claim combine:
+        ``"all"`` (default) requires every one, ``"any"`` at least one.
+        Different claims must always all match. ``required()`` and
+        ``optional()`` can override it per route.
     :param audience: Optional audience constraints for token validation.
     :param offline_access: If true, include ``offline_access``
                            in scope to request a `refresh token`.
@@ -394,6 +415,7 @@ class OIDCAuth:
         allowed_scopes: str = "",
         client_resolver: Optional[ClientResolver] = None,
         providers: Optional[Sequence[IdentityProvider]] = None,
+        claims_match: str = "all",
     ) -> None:
         if client_resolver is not None and not broker_mode:
             raise ValueError(
@@ -412,6 +434,7 @@ class OIDCAuth:
             audience=audience,
             timeout=httpx.Timeout(timeout_sec),
             offline_access=offline_access,
+            claims_match=check_claims_match(claims_match),
         )
         self._default = _ProviderState(self.config, issuer=issuer, jwks_uri=jwks_uri)
         self._providers: Dict[str, _ProviderState] = {}
@@ -472,6 +495,9 @@ class OIDCAuth:
                     audience=provider.audience,
                     claims=provider.claims,
                     timeout=self.config.timeout,
+                    claims_match=check_claims_match(
+                        provider.claims_match or self.config.claims_match
+                    ),
                 ),
                 spec=provider,
                 issuer=provider.issuer,
@@ -697,6 +723,7 @@ class OIDCAuth:
         *,
         provider: Optional[IdentityProvider] = None,
         check_client: bool = True,
+        claims_match: Optional[str] = None,
     ) -> IDToken:
         """Validate a bearer token and return it as an :class:`IDToken`.
 
@@ -715,6 +742,9 @@ class OIDCAuth:
             default one, or the one named by ``iss`` (see above).
         :param check_client: Check the token's client (``azp``) against the
             provider's ``allowed_clients``.
+        :param claims_match: ``"all"`` or ``"any"`` for *effective_claims*;
+            ``None``: the configured ``claims_match``. A provider's own
+            claims always use its own setting.
         :returns: The decoded and verified token.
         :raises InvalidRequest: If validation fails.
         """
@@ -733,12 +763,16 @@ class OIDCAuth:
                 status_code=503,
                 detail="OIDC server unavailable, cannot validate token.",
             )
-        claim_sets = [effective_claims]
+        route_match = check_claims_match(claims_match or self.config.claims_match)
+        claim_sets = [(effective_claims, route_match)]
         if state is not self._default:
             # Another provider's own claims always apply; the default
             # provider's configured claims never do.
             route = None if effective_claims is self.config.claims else effective_claims
-            claim_sets = [state.config.claims, route]
+            claim_sets = [
+                (state.config.claims, state.config.claims_match),
+                (route, route_match),
+            ]
 
         try:
             token = await state.verifier.verify(authorization_credentials)
@@ -759,9 +793,9 @@ class OIDCAuth:
                         ),
                     )
 
-            for claims in claim_sets:
+            for claims, match in claim_sets:
                 if claims and not token_field_matches(
-                    authorization_credentials, claims=claims
+                    authorization_credentials, claims=claims, match=match
                 ):
                     raise InvalidRequest(
                         status_code=401,
@@ -1440,6 +1474,7 @@ class OIDCAuth:
             sub=username or idp_claims.sub or "",
             email=idp_claims.email,
             roles=idp_claims.flattened_roles,
+            role_claims=_role_claims(idp_claims),
             preferred_username=username,
             expiry_seconds=expiry_seconds,
             scope=idp_token.scope or idp_claims.scope,
@@ -1725,6 +1760,7 @@ class OIDCAuth:
         scopes: str = "",
         provider: Optional[IdentityProvider] = None,
         check_client: bool = True,
+        claims_match: Optional[str] = None,
     ) -> IDToken:
         """Validate a token of a trusted identity provider.
 
@@ -1741,6 +1777,8 @@ class OIDCAuth:
         :param check_client: Check the token's client (``azp``) against the
             provider's ``allowed_clients``. An exchanged token's client is
             the one that exchanged it, so turn this off for those.
+        :param claims_match: ``"all"`` or ``"any"`` for *claims*; ``None``:
+            the configured ``claims_match``.
         :returns: The verified token.
         :raises InvalidRequest: 401 for an invalid or untrusted token or
             unmet claims, 403 for missing scopes, 503 if the provider is
@@ -1753,6 +1791,7 @@ class OIDCAuth:
             effective_claims=claims if claims is not None else self.config.claims,
             provider=provider,
             check_client=check_client,
+            claims_match=claims_match,
         )
 
     async def exchange_subject_token(
@@ -1884,6 +1923,7 @@ class OIDCAuth:
             sub=username or idp_claims.sub or "",
             email=idp_claims.email,
             roles=idp_claims.flattened_roles,
+            role_claims=_role_claims(idp_claims),
             preferred_username=username,
             scope=idp_claims.scope,
         )

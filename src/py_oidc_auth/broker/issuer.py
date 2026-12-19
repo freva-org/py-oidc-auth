@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 ALGORITHM = "RS256"
+#: IDP claims that carry roles, copied into broker tokens by :meth:`TokenBroker.mint`
+ROLE_CLAIMS = ("realm_access", "resource_access", "groups")
 _PEER_JWKS_PATH = "/auth/v2/.well-known/jwks.json"
 _PEER_REFRESH_COOLDOWN = 60.0  # seconds between per-peer lazy refresh attempts
 
@@ -239,6 +241,7 @@ class TokenBroker:
         preferred_username: Optional[str] = None,
         expiry_seconds: int = 3600,
         scope: Optional[str] = None,
+        role_claims: Optional[dict[str, Any]] = None,
     ) -> tuple[str, str]:
         """Mint a signed broker JWT.
 
@@ -249,6 +252,12 @@ class TokenBroker:
         :param expiry_seconds: Token lifetime in seconds.
         :param scope: Space separated scopes the identity provider granted;
             left out of the token when empty.
+        :param role_claims: The identity provider's role claims
+            (``realm_access``, ``resource_access``, ``groups``), copied into
+            the token as they are, so a claim path such as
+            ``resource_access.my-app.roles`` can be checked against a broker
+            token just as against the IDP token. ``roles`` stays the flat
+            list of all of them.
         :returns: ``(encoded_jwt, jti)`` tuple.
         """
         jti = str(uuid.uuid4())
@@ -266,6 +275,9 @@ class TokenBroker:
         }
         if scope:
             payload["scope"] = scope
+        for name, value in (role_claims or {}).items():
+            if name in ROLE_CLAIMS and value:
+                payload[name] = value
         token: str = pyjwt.encode(
             payload,
             self.private_key,
