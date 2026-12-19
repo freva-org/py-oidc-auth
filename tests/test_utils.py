@@ -1,4 +1,4 @@
-from typing import Any, Dict
+from typing import Any, Dict, List
 from unittest.mock import patch
 
 import httpx
@@ -371,6 +371,47 @@ class TestTokenFieldMatches:
             is False
         )
 
+    def test_any_or_all_against_real_token(self, access_token: str) -> None:
+        """One real role and one that does not exist."""
+        claims = {"realm_access.roles": ["offline_access", "no-such-role-xyz"]}
+        assert not token_field_matches(access_token, claims=claims)
+        assert token_field_matches(access_token, claims=claims, match="any")
+
+    @pytest.mark.parametrize(
+        "groups, match, expected",
+        [
+            (["staff"], "all", False),
+            (["staff"], "any", True),
+            (["admins", "staff"], "all", True),
+            (["guests"], "any", False),
+        ],
+    )
+    def test_claims_match(self, groups: List[str], match: str, expected: bool) -> None:
+        """How the values listed under one key combine."""
+        token = pyjwt.encode({"groups": groups}, "secret")
+        claims = {"groups": ["admins", "staff"]}
+        assert token_field_matches(token, claims=claims, match=match) is expected
+
+    def test_claims_match_keys_always_all(self) -> None:
+        """'any' is about values under one key, never about the keys."""
+        token = pyjwt.encode(
+            {"groups": ["staff"], "realm_access": {"roles": ["user"]}}, "secret"
+        )
+        claims = {"groups": ["admins", "staff"], "realm_access.roles": ["boss"]}
+        assert not token_field_matches(token, claims=claims, match="any")
+        claims["realm_access.roles"] = ["boss", "user"]
+        assert token_field_matches(token, claims=claims, match="any")
+
+    def test_claims_match_list_form(self) -> None:
+        token = pyjwt.encode({"groups": ["staff"]}, "secret")
+        assert not token_field_matches(token, claims=["staff", "admins"])
+        assert token_field_matches(token, claims=["staff", "admins"], match="any")
+
+    def test_claims_match_unknown_value(self) -> None:
+        token = pyjwt.encode({"groups": ["staff"]}, "secret")
+        with pytest.raises(ValueError, match="claims_match"):
+            token_field_matches(token, claims={"groups": ["staff"]}, match="some")
+
     def test_nested_claim_walk(self) -> None:
         """Test dotted path walking into nested dicts."""
         payload = {"realm_access": {"roles": ["admin", "user"]}}
@@ -379,6 +420,83 @@ class TestTokenFieldMatches:
         assert not token_field_matches(
             token, claims={"realm_access.roles": ["superuser"]}
         )
+
+
+class TestClaimPaths:
+    """A claim path means that path, not the same value anywhere."""
+
+    REQUIRE = {"resource_access.waterpark.roles": ["recall"]}
+
+    @staticmethod
+    def token(**claims: Any) -> str:
+        return pyjwt.encode({"sub": "u", **claims}, "secret")
+
+    def test_role_on_the_named_client_passes(self) -> None:
+        tok = self.token(resource_access={"waterpark": {"roles": ["recall"]}})
+        assert token_field_matches(tok, claims=self.REQUIRE)
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"resource_access": {"other-app": {"roles": ["recall"]}}},
+            {"realm_access": {"roles": ["recall"]}},
+            {"groups": ["recall"]},
+            {"roles": ["recall"]},
+        ],
+        ids=["other-client", "realm-role", "group", "top-level-roles"],
+    )
+    def test_same_name_elsewhere_is_refused(self, claims: Dict[str, Any]) -> None:
+        assert not token_field_matches(self.token(**claims), claims=self.REQUIRE)
+
+    def test_client_id_with_dots(self) -> None:
+        tok = self.token(resource_access={"my.app": {"roles": ["recall"]}})
+        assert token_field_matches(
+            tok, claims={"resource_access.my.app.roles": ["recall"]}
+        )
+        assert not token_field_matches(
+            tok, claims={"resource_access.my.other.roles": ["recall"]}
+        )
+
+    def test_missing_path_is_refused(self) -> None:
+        assert not token_field_matches(self.token(), claims=self.REQUIRE)
+
+    def test_scalar_claim(self) -> None:
+        tok = self.token(azp="waterpark", email_verified=True)
+        assert token_field_matches(tok, claims={"azp": "waterpark"})
+        assert token_field_matches(tok, claims={"email_verified": ["True"]})
+        assert not token_field_matches(tok, claims={"azp": ["other"]})
+
+    def test_every_key_must_match(self) -> None:
+        tok = self.token(
+            resource_access={"waterpark": {"roles": ["recall"]}}, groups=["staff"]
+        )
+        both = {**self.REQUIRE, "groups": ["staff"]}
+        assert token_field_matches(tok, claims=both)
+        assert not token_field_matches(tok, claims={**both, "groups": ["admins"]})
+
+    def test_every_value_under_a_key_must_match(self) -> None:
+        """The default: a list under one key is all-of (see claims_match)."""
+        tok = self.token(groups=["staff"])
+        assert not token_field_matches(tok, claims={"groups": ["admins", "staff"]})
+        tok = self.token(groups=["admins", "staff"])
+        assert token_field_matches(tok, claims={"groups": ["admins", "staff"]})
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {"realm_access": {"roles": ["admin"]}},
+            {"resource_access": {"any-client": {"roles": ["admin"]}}},
+            {"groups": ["admin"]},
+            {"roles": ["admin"]},
+        ],
+        ids=["realm-role", "client-role", "group", "top-level-roles"],
+    )
+    def test_roles_key_still_means_any_role(self, claims: Dict[str, Any]) -> None:
+        """`roles` is a deliberate shortcut, which freva-rest relies on."""
+        tok = self.token(**claims)
+        assert token_field_matches(tok, claims={"roles": ["admin"]})
+        assert token_field_matches(tok, claims=["admin"])
+        assert token_field_matches(tok, claims="admin")
 
 
 class TestGetUserinfo:

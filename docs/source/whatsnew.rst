@@ -3,6 +3,28 @@ What's new
 
 This document highlights major changes and additions across releases.
 
+Unreleased
+----------
+* **Security:** claim paths are checked. ``claims={"resource_access.app.roles":
+  ["admin"]}`` used to pass for the role ``admin`` anywhere in the token (on
+  any client, as a realm role, or as a group), because the path was ignored
+  and only the value was looked up among all roles. The path is now followed
+  exactly. The key ``roles`` and the plain string or list forms keep their
+  meaning: a role from any standard place.
+* Broker tokens carry the identity provider's ``realm_access``,
+  ``resource_access`` and ``groups`` next to the flat ``roles``, so claim
+  paths can be checked in broker mode. A broker token minted before this
+  change (or by an older trusted peer) has only ``roles``: a path constraint
+  refuses it until the user logs in again or the token is refreshed, while
+  ``roles`` constraints keep working.
+* ``claims_match="all" | "any"``: how the values listed for one claim
+  combine. ``"all"`` (default, the behaviour so far) requires every one,
+  ``"any"`` at least one; different claims must always all match. Set it on
+  ``OIDCAuth``, on an ``IdentityProvider`` (inherits the application's when
+  unset), or per route in ``required()``/``optional()`` of every adapter, and
+  in ``verify_token``. An unknown value is a ``ValueError`` when the auth
+  object or the route is defined, not at request time.
+
 v2612.4.0
 ----------
 * ``idp_token(broker_jwt, host=...)``: a fresh access token of the identity

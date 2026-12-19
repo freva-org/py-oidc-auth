@@ -43,6 +43,7 @@ from py_oidc_auth.broker.store import (
     create_broker_store,
 )
 from py_oidc_auth.schema import IDToken, Token
+from py_oidc_auth.utils import token_field_matches
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -502,6 +503,56 @@ class TestTokenBrokerMintVerify:
 # ---------------------------------------------------------------------------
 
 
+class TestTokenBrokerRoleClaims:
+    """Claim paths must work on broker tokens as on IDP tokens."""
+
+    ROLE_CLAIMS = {
+        "realm_access": {"roles": ["offline_access"]},
+        "resource_access": {"waterpark": {"roles": ["recall"]}},
+        "groups": ["staff"],
+    }
+
+    @pytest.mark.asyncio
+    async def test_role_claims_are_carried(self) -> None:
+        broker = await _make_ready_broker()
+        token, _ = broker.mint(
+            sub="u", email=None, roles=["recall", "staff"], role_claims=self.ROLE_CLAIMS
+        )
+        claims = broker.verify(token)
+        assert claims.resource_access == self.ROLE_CLAIMS["resource_access"]
+        assert claims.roles == ["recall", "staff"]  # flat list unchanged
+        assert token_field_matches(
+            token, claims={"resource_access.waterpark.roles": ["recall"]}
+        )
+        assert token_field_matches(token, claims={"groups": ["staff"]})
+        assert not token_field_matches(
+            token, claims={"resource_access.other.roles": ["recall"]}
+        )
+
+    @pytest.mark.asyncio
+    async def test_only_role_claims_are_copied(self) -> None:
+        broker = await _make_ready_broker()
+        token, _ = broker.mint(
+            sub="u",
+            email=None,
+            roles=[],
+            role_claims={"groups": ["g"], "sub": "evil", "aud": "other-api"},
+        )
+        decoded = pyjwt.decode(token, options={"verify_signature": False})
+        assert decoded["sub"] == "u" and decoded["aud"] == "test-api"
+        assert decoded["groups"] == ["g"]
+
+    @pytest.mark.asyncio
+    async def test_without_role_claims_only_the_roles_shortcut_works(self) -> None:
+        """Tokens minted before this change, or by an older peer."""
+        broker = await _make_ready_broker()
+        token, _ = broker.mint(sub="u", email=None, roles=["recall"])
+        assert token_field_matches(token, claims={"roles": ["recall"]})
+        assert not token_field_matches(
+            token, claims={"resource_access.waterpark.roles": ["recall"]}
+        )
+
+
 class TestTokenBrokerJWKS:
     @pytest.mark.asyncio
     async def test_jwks_structure(self) -> None:
@@ -873,6 +924,11 @@ class TestOIDCAuthMintAndStore:
         decoded = pyjwt.decode(result.access_token, options={"verify_signature": False})
         assert decoded["preferred_username"] == "janedoe"
         assert decoded["aud"] == "test-api"
+        # the IDP's role claims travel with it, so claim paths still work
+        assert decoded["realm_access"] == {"roles": ["offline_access"]}
+        assert token_field_matches(
+            result.access_token, claims={"realm_access.roles": ["offline_access"]}
+        )
 
     @pytest.mark.asyncio
     async def test_mint_and_store_persists_session(self) -> None:

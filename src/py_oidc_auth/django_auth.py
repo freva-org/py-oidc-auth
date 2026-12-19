@@ -60,7 +60,7 @@ except ImportError:  # pragma: no cover
 from .auth_base import OIDCAuth
 from .exceptions import InvalidRequest
 from .schema import IDToken
-from .utils import token_field_matches
+from .utils import check_claims_match, token_field_matches
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +98,7 @@ class DjangoOIDCAuth(OIDCAuth):
         self,
         claims: Optional[Dict[str, Any]] = None,
         scopes: str = "",
+        claims_match: Optional[str] = None,
     ) -> Callable[[F], F]:
         """Enforce authentication on a Django async view.
 
@@ -106,6 +107,9 @@ class DjangoOIDCAuth(OIDCAuth):
 
         :param claims: Optional claim constraints.
         :param scopes: Space-separated scope names.
+        :param claims_match: How the values listed for one claim
+            combine, ``"all"`` or ``"any"``; ``None``: the configured
+            ``claims_match``.
         :returns: Decorator for Django async views.
 
         Example
@@ -118,6 +122,7 @@ class DjangoOIDCAuth(OIDCAuth):
         """
         scope_set = set(s.strip() for s in scopes.split() if s.strip())
         effective_claims = claims if claims is not None else self.config.claims
+        effective_match = check_claims_match(claims_match or self.config.claims_match)
 
         def decorator(fn: F) -> F:
             @functools.wraps(fn)
@@ -136,7 +141,7 @@ class DjangoOIDCAuth(OIDCAuth):
                     except pyjwt.PyJWTError as exc:
                         return _error_response(401, f"Invalid token: {exc}")
                     if effective_claims and not token_field_matches(
-                        bearer, claims=effective_claims
+                        bearer, claims=effective_claims, match=effective_match
                     ):
                         return _error_response(403, "Insufficient claims.")
                     missing = self._missing_scopes(token, scope_set)
@@ -150,6 +155,7 @@ class DjangoOIDCAuth(OIDCAuth):
                             bearer,
                             required_scopes=scope_set or None,
                             effective_claims=effective_claims,
+                            claims_match=effective_match,
                         )
                     except InvalidRequest as exc:
                         exc.log_traceback()
@@ -164,6 +170,7 @@ class DjangoOIDCAuth(OIDCAuth):
         self,
         claims: Optional[Dict[str, Any]] = None,
         scopes: str = "",
+        claims_match: Optional[str] = None,
     ) -> Callable[[F], F]:
         """Allow anonymous access.
 
@@ -171,10 +178,14 @@ class DjangoOIDCAuth(OIDCAuth):
 
         :param claims: Optional claim constraints.
         :param scopes: Space-separated scope names.
+        :param claims_match: How the values listed for one claim
+            combine, ``"all"`` or ``"any"``; ``None``: the configured
+            ``claims_match``.
         :returns: Decorator for Django async views.
         """
         scope_set = set(s.strip() for s in scopes.split() if s.strip())
         effective_claims = claims if claims is not None else self.config.claims
+        effective_match = check_claims_match(claims_match or self.config.claims_match)
 
         def decorator(fn: F) -> F:
             @functools.wraps(fn)
@@ -189,7 +200,7 @@ class DjangoOIDCAuth(OIDCAuth):
                             broker = await self._ensure_broker_ready()
                             token = broker.verify(bearer)
                             if effective_claims and not token_field_matches(
-                                bearer, claims=effective_claims
+                                bearer, claims=effective_claims, match=effective_match
                             ):
                                 token = None
                             if token and self._missing_scopes(token, scope_set):
@@ -202,6 +213,7 @@ class DjangoOIDCAuth(OIDCAuth):
                                 bearer,
                                 required_scopes=scope_set or None,
                                 effective_claims=effective_claims,
+                                claims_match=effective_match,
                             )
                         except InvalidRequest:
                             pass

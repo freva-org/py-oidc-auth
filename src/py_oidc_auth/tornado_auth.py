@@ -67,7 +67,7 @@ except ImportError:  # pragma: no cover
 from .auth_base import OIDCAuth
 from .exceptions import InvalidRequest
 from .schema import IDToken, PromptField
-from .utils import token_field_matches
+from .utils import check_claims_match, token_field_matches
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +113,7 @@ class TornadoOIDCAuth(OIDCAuth):
         self,
         claims: Optional[Dict[str, Any]] = None,
         scopes: str = "",
+        claims_match: Optional[str] = None,
     ) -> Callable[[F], F]:
         """Enforce authentication.
 
@@ -121,6 +122,9 @@ class TornadoOIDCAuth(OIDCAuth):
 
         :param claims: Optional claim constraints.
         :param scopes: Space separated scope names.
+        :param claims_match: How the values listed for one claim
+            combine, ``"all"`` or ``"any"``; ``None``: the configured
+            ``claims_match``.
         :returns: Decorator for Tornado handler methods.
 
         Example
@@ -135,6 +139,7 @@ class TornadoOIDCAuth(OIDCAuth):
         """
         scope_set = set(s.strip() for s in scopes.split() if s.strip())
         effective_claims = claims if claims is not None else self.config.claims
+        effective_match = check_claims_match(claims_match or self.config.claims_match)
 
         def decorator(method: F) -> F:
             @functools.wraps(method)
@@ -158,7 +163,7 @@ class TornadoOIDCAuth(OIDCAuth):
                         _write_error(handler, 401, f"Invalid token: {exc}")
                         return
                     if effective_claims and not token_field_matches(
-                        bearer, claims=effective_claims
+                        bearer, claims=effective_claims, match=effective_match
                     ):
                         _write_error(handler, 403, "Insufficient claims.")
                         return
@@ -176,6 +181,7 @@ class TornadoOIDCAuth(OIDCAuth):
                             bearer,
                             required_scopes=scope_set or None,
                             effective_claims=effective_claims,
+                            claims_match=effective_match,
                         )
                     except InvalidRequest as exc:
                         exc.log_traceback()
@@ -191,6 +197,7 @@ class TornadoOIDCAuth(OIDCAuth):
         self,
         claims: Optional[Dict[str, Any]] = None,
         scopes: str = "",
+        claims_match: Optional[str] = None,
     ) -> Callable[[F], F]:
         """Allow anonymous access.
 
@@ -199,10 +206,14 @@ class TornadoOIDCAuth(OIDCAuth):
 
         :param claims: Optional claim constraints (passthrough mode only).
         :param scopes: Space separated scope names.
+        :param claims_match: How the values listed for one claim
+            combine, ``"all"`` or ``"any"``; ``None``: the configured
+            ``claims_match``.
         :returns: Decorator for Tornado handler methods.
         """
         scope_set = set(s.strip() for s in scopes.split() if s.strip())
         effective_claims = claims if claims is not None else self.config.claims
+        effective_match = check_claims_match(claims_match or self.config.claims_match)
 
         def decorator(method: F) -> F:
             @functools.wraps(method)
@@ -219,7 +230,7 @@ class TornadoOIDCAuth(OIDCAuth):
                             broker = await self._ensure_broker_ready()
                             token = broker.verify(bearer)
                             if effective_claims and not token_field_matches(
-                                bearer, claims=effective_claims
+                                bearer, claims=effective_claims, match=effective_match
                             ):
                                 token = None
                             if token and self._missing_scopes(token, scope_set):
@@ -233,6 +244,7 @@ class TornadoOIDCAuth(OIDCAuth):
                                 bearer,
                                 required_scopes=scope_set or None,
                                 effective_claims=effective_claims,
+                                claims_match=effective_match,
                             )
                         except InvalidRequest:
                             pass

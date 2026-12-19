@@ -76,6 +76,13 @@ class TestOIDCAuthInit:
         assert auth.config.scopes == ["openid", "profile"]
         assert auth._verifier is None
 
+    def test_claims_match(self) -> None:
+        assert OIDCAuth(client_id="test").config.claims_match == "all"
+        auth = OIDCAuth(client_id="test", claims_match="any")
+        assert auth.config.claims_match == "any"
+        with pytest.raises(ValueError, match="claims_match"):
+            OIDCAuth(client_id="test", claims_match="either")
+
     @pytest.mark.asyncio
     async def test_lazy_verifier_init(self, oidc_auth: OIDCAuth) -> None:
         """Calling _ensure_auth_initialized creates the verifier."""

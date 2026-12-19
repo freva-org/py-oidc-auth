@@ -515,6 +515,29 @@ All adapters support:
 * ``claims={...}`` to enforce simple claim constraints
 * ``audience=my-aud`` to enforce intended audience check
 
+A claim constraint maps a claim path to the values required there. The path
+is followed exactly: ``{"resource_access.my-app.roles": ["admin"]}`` needs the
+role ``admin`` on the client ``my-app``, and the same role on another client,
+as a realm role or as a group does not count. By default every listed value
+must be present (see ``claims_match`` below), and every key must match. The key ``roles`` is a shortcut for "this
+role from any standard place in the token" (realm roles, every client's roles,
+``groups`` and ``roles``), as is a plain string or list:
+``claims=["admin"]``. Broker tokens carry the identity provider's
+``realm_access``, ``resource_access`` and ``groups``, so the same paths work
+in broker mode.
+
+``claims_match`` decides how the values listed for one claim combine:
+``"all"`` (the default) requires every one, ``"any"`` at least one. Different
+claims must always all match. Set it for the application, for one
+:class:`~py_oidc_auth.clients.IdentityProvider`, or for one route:
+
+.. code-block:: python
+
+    auth = OIDCAuth(..., claims={"groups": ["staff", "admins"]}, claims_match="any")
+
+    # this route needs both roles, whatever the application's setting
+    auth.required(claims={"roles": ["hpc", "gpu"]}, claims_match="all")
+
 ``required()`` and ``optional()`` take the same arguments in every adapter;
 only how the token reaches the view differs:
 
