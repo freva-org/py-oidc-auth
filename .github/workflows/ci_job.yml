@@ -65,7 +65,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
       - name: Install dependencies for ${{ matrix.extra }}
-        run: python3 -m pip install .[${{ matrix.extra }}] -c .github/dependabot/constraints.txt
+        run: python3 -m pip install .[${{ matrix.extra }}] -c .github/constraints.txt
       - name: Verify import
         run: python3 -c "from py_oidc_auth import ${{ matrix.import }}"
 
@@ -102,11 +102,13 @@ jobs:
           slug: freva-org/py-oidc-auth
           verbose: true
 
-  dependabot:
-    name: Merge PR by dependabot
+  renovate:
+    name: Approve and merge Renovate's PR
     runs-on: ubuntu-latest
     needs: [tests, lint-and-docs]
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    # Renovate turns on auto-merge itself (renovate.json). This job adds the
+    # approval branch protection asks for, which Renovate cannot give itself.
+    if: github.event.pull_request.user.login == 'renovate[bot]'
     steps:
       - name: Generate app token
         id: app-token
@@ -114,17 +116,12 @@ jobs:
         with:
           app-id: ${{ vars.FREVA_BOT_APP_ID }}
           private-key: ${{ secrets.FREVA_BOT_PRIVATE_KEY }}
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3
-        with:
-          github-token: ${{ steps.app-token.outputs.token }}
-      - name: Approve dependabot's PR
+      - name: Approve Renovate's PR
         run: gh pr review --approve "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-      - name: Auto-merge for dependabot's PR
+      - name: Auto-merge Renovate's PR
         run: gh pr merge --merge --auto "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}

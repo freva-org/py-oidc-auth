@@ -1,6 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended"
-  ]
+  "extends": ["config:recommended", "schedule:weekly"],
+  "timezone": "Europe/Berlin",
+  "labels": ["dependencies"],
+  "enabledManagers": ["github-actions", "pip_requirements"],
+  "pip_requirements": {
+    "managerFilePatterns": ["/^\\.github/constraints\\.txt$/"]
+  },
+  "automerge": true,
+  "automergeType": "pr",
+  "platformAutomerge": true
 }
