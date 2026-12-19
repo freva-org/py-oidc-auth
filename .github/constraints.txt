@@ -1,11 +1,11 @@
-httpx==0.28.1
+httpx==0.29.0
 pydantic==2.14.4
 PyJWT==2.15.1
 typing_extensions==4.16.0
 python-multipart==0.0.34
-fastapi==0.165.2
+fastapi==0.168.0
 flask==3.1.3
 quart==0.23.1
-tornado==6.6.1
+tornado==6.6.2
 litestar==2.25.0
 django==6.1.4
