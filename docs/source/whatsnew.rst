@@ -3,7 +3,7 @@ What's new
 
 This document highlights major changes and additions across releases.
 
-Unreleased
+v2612.5.0
 ----------
 * **Security:** claim paths are checked. ``claims={"resource_access.app.roles":
   ["admin"]}`` used to pass for the role ``admin`` anywhere in the token (on
